@@ -1,38 +1,33 @@
-extern crate clap;
-extern crate clap_complete;
-extern crate nix;
-extern crate regex;
-extern crate snafu;
-extern crate termion;
-extern crate users;
-
 mod matcher;
 mod options;
 mod processes;
 mod signal;
+mod styles;
 
-use snafu::{ErrorCompat, Whatever, prelude::*};
-
-use crate::matcher::Matcher;
-use crate::options::{CliOptions, Options, UserMode};
-use crate::processes::{KillError, Process};
-use crate::signal::Signal;
+use anstream::{eprintln, println};
 use clap::{CommandFactory, Parser};
 use clap_complete::Shell;
 use regex::{RegexSet, RegexSetBuilder};
-use std::io;
+use snafu::{ErrorCompat, Whatever, prelude::*};
 use std::io::BufRead;
+use std::io::{self, IsTerminal};
 use std::time::{Duration, Instant};
 use users::uid_t;
+
+use crate::matcher::Matcher;
+use crate::options::{CliOptions, NormalOptions, Options, UserMode};
+use crate::processes::{KillError, Process};
+use crate::signal::Signal;
+use crate::styles::{COMMANDLINE, ERROR, PROCESS_NAME, WARNING};
 
 fn list_signals() {
     // Print user-centric text if stdout is to a terminal. If piping stdout to some other process,
     // this text will not be shown.
-    let is_tty = termion::is_tty(&::std::io::stdout());
+    let is_tty = ::std::io::stdout().is_terminal();
 
     if is_tty {
-        println!("Currently supported signals:")
-    };
+        println!("Currently supported signals:");
+    }
 
     for signal in Signal::iterator() {
         println!("{}\t{}", signal.number(), signal);
@@ -40,7 +35,7 @@ fn list_signals() {
 
     if is_tty {
         println!("Signal names does not require the SIG prefix, and are case-insensitive.");
-    };
+    }
 }
 
 fn generate_completions(shell: Shell) {
@@ -52,44 +47,39 @@ fn generate_completions(shell: Shell) {
 
 fn main() {
     use std::process::exit;
-    let cli_options = CliOptions::parse();
+    let options = Options::from(CliOptions::parse());
 
-    if cli_options.list_signals {
-        list_signals();
-        return;
-    }
-
-    if let Some(shell) = cli_options.generate_completions {
-        generate_completions(shell);
-        return;
-    }
-
-    let options = Options::from(cli_options);
-    match run(&options) {
-        Ok(true) => exit(0),
-        Ok(false) => exit(1),
-        Err(err) => {
-            if options.output_mode.is_normal() {
-                for (level, cause) in err.iter_chain().enumerate() {
-                    let prefix = if level == 0 { "Error:" } else { "Caused by:" };
-                    let indentation = format!("\n{indent:width$}", indent = "", width = level * 2);
-                    let message = cause.to_string().replace("\n", &indentation);
-
-                    eprintln!(
-                        "{red}{indent:width$}{prefix} {message}{reset}",
-                        indent = "",
-                        width = level * 2,
-                        red = options.colors.red(),
-                        reset = options.colors.reset(),
-                    );
+    match options {
+        options::Options::ListSignals => list_signals(),
+        options::Options::GenerateCompletions { shell } => generate_completions(shell),
+        options::Options::Normal(normal_options) => match run(&normal_options) {
+            Ok(true) => exit(0),
+            Ok(false) => exit(1),
+            Err(err) => {
+                if !normal_options.output_mode.is_quiet() {
+                    print_error(&err);
                 }
+                exit(1);
             }
-            exit(1);
-        }
+        },
     }
 }
 
-fn run(options: &Options) -> Result<bool, Whatever> {
+fn print_error(err: &Whatever) {
+    for (level, cause) in err.iter_chain().enumerate() {
+        let prefix = if level == 0 { "Error:" } else { "Caused by:" };
+        let indentation = format!("\n{indent:width$}", indent = "", width = level * 2);
+        let message = cause.to_string().replace('\n', &indentation);
+
+        eprintln!(
+            "{ERROR}{indent:width$}{prefix} {message}{ERROR:#}",
+            indent = "",
+            width = level * 2,
+        );
+    }
+}
+
+fn run(options: &NormalOptions) -> Result<bool, Whatever> {
     let matcher = Matcher::new(
         load_patterns(options).whatever_context("Could not load patterns")?,
         options.match_mode,
@@ -100,18 +90,16 @@ fn run(options: &Options) -> Result<bool, Whatever> {
 
     // Time to shut them down
     if options.dry_run {
-        dry_run(options, &processes)
+        Ok(dry_run(options, &processes))
     } else {
-        real_run(options, processes)
+        Ok(real_run(options, processes))
     }
 }
 
-fn load_patterns(options: &Options) -> Result<RegexSet, Whatever> {
-    if options.output_mode.is_normal() && termion::is_tty(&::std::io::stdin()) {
+fn load_patterns(options: &NormalOptions) -> Result<RegexSet, Whatever> {
+    if ::std::io::stdin().is_terminal() && !options.output_mode.is_quiet() {
         eprintln!(
-            "{yellow}WARNING: Reading processlist from TTY stdin. Exit with ^D when you are done, or ^C to abort.{reset}",
-            yellow = options.colors.yellow(),
-            reset = options.colors.reset(),
+            "{WARNING}WARNING: Reading processlist from TTY stdin. Exit with ^D when you are done, or ^C to abort.{WARNING:#}",
         );
     }
 
@@ -130,7 +118,7 @@ fn load_patterns(options: &Options) -> Result<RegexSet, Whatever> {
         .whatever_context("Could not build regexes")
 }
 
-fn all_processes(options: &Options, matcher: &Matcher) -> Result<Vec<Process>, Whatever> {
+fn all_processes(options: &NormalOptions, matcher: &Matcher) -> Result<Vec<Process>, Whatever> {
     let iter = match &options.user_mode {
         UserMode::Everybody => Process::all()?,
         UserMode::OnlyMe => Process::all_from_user(users::get_current_uid())?,
@@ -141,7 +129,7 @@ fn all_processes(options: &Options, matcher: &Matcher) -> Result<Vec<Process>, W
     };
 
     Ok(iter
-        .flat_map(Result::ok)
+        .filter_map(Result::ok)
         .filter(|process| matcher.is_match(process))
         .collect::<Vec<_>>())
 }
@@ -167,10 +155,10 @@ fn strip_comment(line: String) -> String {
     }
 }
 
-fn dry_run(options: &Options, processes: &[Process]) -> Result<bool, Whatever> {
+fn dry_run(options: &NormalOptions, processes: &[Process]) -> bool {
     // If we're not rendering anything, might as well skip the iteration completely.
-    if !options.output_mode.is_normal() {
-        return Ok(true);
+    if options.output_mode.is_quiet() {
+        return true;
     }
 
     for process in processes {
@@ -181,10 +169,10 @@ fn dry_run(options: &Options, processes: &[Process]) -> Result<bool, Whatever> {
         );
     }
 
-    Ok(true)
+    true
 }
 
-fn real_run(options: &Options, mut processes: Vec<Process>) -> Result<bool, Whatever> {
+fn real_run(options: &NormalOptions, mut processes: Vec<Process>) -> bool {
     let mut success = true;
 
     // Try to terminate all the processes. If any process failed to receive the signal, then remove
@@ -226,18 +214,14 @@ fn real_run(options: &Options, mut processes: Vec<Process>) -> Result<bool, What
             });
 
             if processes.is_empty() {
-                return Ok(success);
+                return success;
             }
         }
 
         // Time is up. Kill remaining processes.
         if options.kill {
             if options.output_mode.is_verbose() {
-                eprintln!(
-                    "{red}Timeout reached. Forcefully shutting down processes.{reset}",
-                    red = options.colors.red(),
-                    reset = options.colors.reset()
-                );
+                eprintln!("{ERROR}Timeout reached. Forcefully shutting down processes.{ERROR:#}",);
             }
             for process in &processes {
                 verbose_signal_message(options.kill_signal, options, process);
@@ -246,12 +230,8 @@ fn real_run(options: &Options, mut processes: Vec<Process>) -> Result<bool, What
                 }
             }
         } else {
-            if options.output_mode.is_normal() {
-                eprintln!(
-                    "{yellow}WARNING: Some processes are still alive.{reset}",
-                    yellow = options.colors.yellow(),
-                    reset = options.colors.reset()
-                );
+            if !options.output_mode.is_quiet() {
+                eprintln!("{WARNING}WARNING: Some processes are still alive.{WARNING:#}",);
             }
             if options.output_mode.is_verbose() {
                 for process in &processes {
@@ -265,10 +245,10 @@ fn real_run(options: &Options, mut processes: Vec<Process>) -> Result<bool, What
         }
     }
 
-    Ok(success)
+    success
 }
 
-fn verbose_signal_message(signal: Signal, options: &Options, process: &Process) {
+fn verbose_signal_message(signal: Signal, options: &NormalOptions, process: &Process) {
     if options.output_mode.is_verbose() {
         eprintln!(
             "Sending {signal} to process {process}",
@@ -279,45 +259,36 @@ fn verbose_signal_message(signal: Signal, options: &Options, process: &Process) 
 }
 
 #[must_use]
-fn send_with_error_handling(signal: Signal, options: &Options, process: &Process) -> bool {
+fn send_with_error_handling(signal: Signal, options: &NormalOptions, process: &Process) -> bool {
     match process.send(signal) {
-        Ok(_) => true,
-        // Process quit before we had time to signal it? That should be fine. The next steps will
-        // verify that it is gone instead.
-        Err(KillError::DoesNotExist) => true,
+        // Trying to stop a process that does not exist is not an error.
+        Ok(()) | Err(KillError::DoesNotExist) => true,
         Err(error) => {
             eprintln!(
-                "{red}Failed to send {signal} to{reset} {process}: {red}{error}{reset}",
+                "{ERROR}Failed to send {signal} to{ERROR:#} {process}: {ERROR}{error}{ERROR:#}",
                 signal = signal,
                 process = human_process_description(options, process),
                 error = error,
-                red = options.colors.red(),
-                reset = options.colors.reset(),
             );
             false
         }
     }
 }
 
-fn human_process_description(options: &Options, process: &Process) -> String {
+fn human_process_description(options: &NormalOptions, process: &Process) -> String {
     use crate::matcher::MatchMode;
 
     match options.match_mode {
         MatchMode::Basename => format!(
-            "{green}{pid}{reset} ({green}{name}{reset})",
+            "{PROCESS_NAME}{pid}{PROCESS_NAME:#} ({PROCESS_NAME}{name}{PROCESS_NAME:#})",
             pid = process.pid(),
             name = process.name(),
-            green = options.colors.green(),
-            reset = options.colors.reset()
         ),
         MatchMode::Commandline => format!(
-            "{green}{pid}{reset} ({green}{name}{reset}): {faded}{cmdline}{reset}",
+            "{PROCESS_NAME}{pid}{PROCESS_NAME:#} ({PROCESS_NAME}{name}{PROCESS_NAME:#}): {COMMANDLINE}{cmdline}{COMMANDLINE:#}",
             pid = process.pid(),
             name = process.name(),
             cmdline = process.commandline(),
-            green = options.colors.green(),
-            faded = options.colors.faded(),
-            reset = options.colors.reset(),
         ),
     }
 }
@@ -342,12 +313,12 @@ mod tests {
 
         assert_eq!(
             strip_comment(String::from("# Just a comment")),
-            String::from(""),
+            String::new(),
         );
 
         assert_eq!(
             strip_comment(String::from("  \t# Just a comment")),
-            String::from(""),
+            String::new(),
         );
     }
 }

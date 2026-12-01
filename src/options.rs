@@ -1,11 +1,28 @@
-extern crate termion;
-extern crate users;
-
 use crate::matcher::MatchMode;
 use crate::signal::Signal;
+use anstream::ColorChoice;
 use clap::Parser;
 use clap_complete::Shell;
-use std::{borrow::Cow, time::Duration};
+use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub enum Options {
+    Normal(NormalOptions),
+    ListSignals,
+    GenerateCompletions { shell: Shell },
+}
+
+#[derive(Debug, Clone)]
+pub struct NormalOptions {
+    pub output_mode: OutputMode,
+    pub dry_run: bool,
+    pub kill: bool,
+    pub kill_signal: Signal,
+    pub terminate_signal: Signal,
+    pub match_mode: MatchMode,
+    pub user_mode: UserMode,
+    pub wait_time: Option<Duration>,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum OutputMode {
@@ -21,8 +38,16 @@ enum ColorMode {
     Never,
 }
 
+#[derive(Debug, Clone)]
+pub enum UserMode {
+    Everybody,
+    OnlyMe,
+    Only(String),
+}
+
 #[derive(Parser, Debug)]
 /// Reads a list of commands to gracefully terminate from STDIN.
+#[expect(clippy::struct_excessive_bools, reason = "CLI options have many flags")]
 pub struct CliOptions {
     /// Number of seconds to wait for processes to terminate. Use 0 to disable waiting and exit
     /// immediately with a success status code.
@@ -95,43 +120,35 @@ pub struct CliOptions {
     color_mode: ColorMode,
 
     /// List all supported signals and exit.
-    #[arg(long = "list-signals")]
+    #[arg(long = "list-signals", conflicts_with = "generate_completions")]
     pub list_signals: bool,
 
     /// Generate completion script for a given shell and output on STDOUT.
-    #[arg(long = "generate-completions", value_name = "SHELL")]
+    #[arg(
+        long = "generate-completions",
+        value_name = "SHELL",
+        conflicts_with = "list_signals"
+    )]
     pub generate_completions: Option<Shell>,
 }
 
-#[derive(Debug)]
-pub struct Options {
-    pub dry_run: bool,
-    pub kill: bool,
-    pub kill_signal: Signal,
-    pub match_mode: MatchMode,
-    pub output_mode: OutputMode,
-    pub terminate_signal: Signal,
-    pub colors: Colors,
-    pub user_mode: UserMode,
-    pub wait_time: Option<Duration>,
-}
-
-#[derive(Debug)]
-pub enum UserMode {
-    Everybody,
-    OnlyMe,
-    Only(String),
-}
-
-#[derive(Debug)]
-pub struct Colors {
-    enabled: bool,
+impl From<ColorMode> for ColorChoice {
+    fn from(color_mode: ColorMode) -> ColorChoice {
+        match color_mode {
+            ColorMode::Auto => ColorChoice::Auto,
+            ColorMode::Always => ColorChoice::Always,
+            ColorMode::Never => ColorChoice::Never,
+        }
+    }
 }
 
 impl From<CliOptions> for Options {
     fn from(cli_options: CliOptions) -> Options {
-        let wait_time = if cli_options.wait_time > 0.0 {
-            Some(duration_from_secs_float(cli_options.wait_time))
+        // Init global color mode settings.
+        ColorChoice::from(cli_options.color_mode).write_global();
+
+        let wait_time = if cli_options.wait_time > 0.0 && cli_options.wait_time.is_finite() {
+            Some(Duration::from_secs_f64(cli_options.wait_time))
         } else {
             None
         };
@@ -149,104 +166,39 @@ impl From<CliOptions> for Options {
             MatchMode::Basename
         };
 
-        let output_mode = match (cli_options.dry_run, cli_options.verbose, cli_options.quiet) {
-            // dry-run implies --verbose. Ignore the --quiet and --verbose flags!
-            (true, _, _) => OutputMode::Verbose,
-
-            // If not dry-run, then check the other flags.
-            (false, false, false) => OutputMode::Normal,
-            (false, true, false) => OutputMode::Verbose,
-            (false, false, true) => OutputMode::Quiet,
-
-            // Should never happen!
-            (false, true, true) => unreachable!("Should not happen due to overrides_with option"),
+        let output_mode = if cli_options.dry_run || cli_options.verbose {
+            OutputMode::Verbose
+        } else if cli_options.quiet {
+            OutputMode::Quiet
+        } else {
+            OutputMode::Normal
         };
 
-        let use_color = match cli_options.color_mode {
-            ColorMode::Never => false,
-            ColorMode::Always => true,
-            ColorMode::Auto => termion::is_tty(&::std::io::stdout()),
-        };
-
-        Options {
-            dry_run: cli_options.dry_run,
-            kill: !cli_options.no_kill,
-            kill_signal: cli_options.kill_signal,
-            match_mode,
-            output_mode,
-            terminate_signal: cli_options.terminate_signal,
-            colors: Colors { enabled: use_color },
-            user_mode,
-            wait_time,
+        if cli_options.list_signals {
+            Options::ListSignals
+        } else if let Some(shell) = cli_options.generate_completions {
+            Options::GenerateCompletions { shell }
+        } else {
+            Options::Normal(NormalOptions {
+                output_mode,
+                dry_run: cli_options.dry_run,
+                kill: !cli_options.no_kill,
+                kill_signal: cli_options.kill_signal,
+                terminate_signal: cli_options.terminate_signal,
+                match_mode,
+                user_mode,
+                wait_time,
+            })
         }
     }
 }
 
 impl OutputMode {
-    pub fn is_normal(self) -> bool {
-        match self {
-            OutputMode::Verbose | OutputMode::Normal => true,
-            OutputMode::Quiet => false,
-        }
-    }
-
     pub fn is_verbose(self) -> bool {
-        match self {
-            OutputMode::Verbose => true,
-            OutputMode::Normal | OutputMode::Quiet => false,
-        }
-    }
-}
-
-impl Colors {
-    pub fn reset(&self) -> Cow<str> {
-        if self.enabled {
-            Cow::Owned(format!(
-                "{}{}",
-                termion::color::Fg(termion::color::Reset),
-                termion::style::Reset,
-            ))
-        } else {
-            Cow::Borrowed("")
-        }
+        matches!(self, OutputMode::Verbose)
     }
 
-    pub fn red(&self) -> Cow<str> {
-        if self.enabled {
-            Cow::Owned(termion::color::Fg(termion::color::Red).to_string())
-        } else {
-            Cow::Borrowed("")
-        }
+    pub fn is_quiet(self) -> bool {
+        matches!(self, OutputMode::Quiet)
     }
-
-    pub fn yellow(&self) -> Cow<str> {
-        if self.enabled {
-            Cow::Owned(termion::color::Fg(termion::color::Yellow).to_string())
-        } else {
-            Cow::Borrowed("")
-        }
-    }
-
-    pub fn green(&self) -> Cow<str> {
-        if self.enabled {
-            Cow::Owned(termion::color::Fg(termion::color::Green).to_string())
-        } else {
-            Cow::Borrowed("")
-        }
-    }
-
-    pub fn faded(&self) -> Cow<str> {
-        if self.enabled {
-            Cow::Owned(termion::style::Faint.to_string())
-        } else {
-            Cow::Borrowed("")
-        }
-    }
-}
-
-fn duration_from_secs_float(float: f64) -> Duration {
-    let whole_seconds = float.floor();
-    let sec_frac = float - whole_seconds;
-    let nanos = (sec_frac * 1e9).round();
-    Duration::new(whole_seconds as u64, nanos as u32)
 }
