@@ -1,11 +1,3 @@
-extern crate clap;
-extern crate clap_complete;
-extern crate nix;
-extern crate regex;
-extern crate snafu;
-extern crate termion;
-extern crate users;
-
 mod matcher;
 mod options;
 mod processes;

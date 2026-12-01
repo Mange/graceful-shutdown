@@ -1,5 +1,3 @@
-extern crate users;
-
 use crate::signal::Signal;
 use nix::sys::signal::kill;
 use nix::unistd::Pid;
