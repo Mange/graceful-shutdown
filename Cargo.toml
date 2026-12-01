@@ -13,10 +13,11 @@ license = "MIT"
 nix = { version = "0.32.0", features = ["signal", "process"] }
 regex = "1.13.2"
 users = "0.11.0"
-termion = "4.0.6"
 clap = { version = "4.5.31", features = ["derive"] }
 clap_complete = "4.5.46"
 snafu = "0.9.2"
+anstream = "1.0.0"
+anstyle = "1.0.14"
 
 [lints.rust]
 unsafe_code = "forbid"
