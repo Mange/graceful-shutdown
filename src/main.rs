@@ -31,8 +31,8 @@ fn list_signals() {
     let is_tty = termion::is_tty(&::std::io::stdout());
 
     if is_tty {
-        println!("Currently supported signals:")
-    };
+        println!("Currently supported signals:");
+    }
 
     for signal in Signal::iterator() {
         println!("{}\t{}", signal.number(), signal);
@@ -40,7 +40,7 @@ fn list_signals() {
 
     if is_tty {
         println!("Signal names does not require the SIG prefix, and are case-insensitive.");
-    };
+    }
 }
 
 fn generate_completions(shell: Shell) {
@@ -73,7 +73,7 @@ fn main() {
                 for (level, cause) in err.iter_chain().enumerate() {
                     let prefix = if level == 0 { "Error:" } else { "Caused by:" };
                     let indentation = format!("\n{indent:width$}", indent = "", width = level * 2);
-                    let message = cause.to_string().replace("\n", &indentation);
+                    let message = cause.to_string().replace('\n', &indentation);
 
                     eprintln!(
                         "{red}{indent:width$}{prefix} {message}{reset}",
@@ -100,9 +100,9 @@ fn run(options: &Options) -> Result<bool, Whatever> {
 
     // Time to shut them down
     if options.dry_run {
-        dry_run(options, &processes)
+        Ok(dry_run(options, &processes))
     } else {
-        real_run(options, processes)
+        Ok(real_run(options, processes))
     }
 }
 
@@ -141,7 +141,7 @@ fn all_processes(options: &Options, matcher: &Matcher) -> Result<Vec<Process>, W
     };
 
     Ok(iter
-        .flat_map(Result::ok)
+        .filter_map(Result::ok)
         .filter(|process| matcher.is_match(process))
         .collect::<Vec<_>>())
 }
@@ -167,10 +167,10 @@ fn strip_comment(line: String) -> String {
     }
 }
 
-fn dry_run(options: &Options, processes: &[Process]) -> Result<bool, Whatever> {
+fn dry_run(options: &Options, processes: &[Process]) -> bool {
     // If we're not rendering anything, might as well skip the iteration completely.
     if !options.output_mode.is_normal() {
-        return Ok(true);
+        return true;
     }
 
     for process in processes {
@@ -181,10 +181,10 @@ fn dry_run(options: &Options, processes: &[Process]) -> Result<bool, Whatever> {
         );
     }
 
-    Ok(true)
+    true
 }
 
-fn real_run(options: &Options, mut processes: Vec<Process>) -> Result<bool, Whatever> {
+fn real_run(options: &Options, mut processes: Vec<Process>) -> bool {
     let mut success = true;
 
     // Try to terminate all the processes. If any process failed to receive the signal, then remove
@@ -226,7 +226,7 @@ fn real_run(options: &Options, mut processes: Vec<Process>) -> Result<bool, What
             });
 
             if processes.is_empty() {
-                return Ok(success);
+                return success;
             }
         }
 
@@ -265,7 +265,7 @@ fn real_run(options: &Options, mut processes: Vec<Process>) -> Result<bool, What
         }
     }
 
-    Ok(success)
+    success
 }
 
 fn verbose_signal_message(signal: Signal, options: &Options, process: &Process) {
@@ -281,10 +281,8 @@ fn verbose_signal_message(signal: Signal, options: &Options, process: &Process) 
 #[must_use]
 fn send_with_error_handling(signal: Signal, options: &Options, process: &Process) -> bool {
     match process.send(signal) {
-        Ok(_) => true,
-        // Process quit before we had time to signal it? That should be fine. The next steps will
-        // verify that it is gone instead.
-        Err(KillError::DoesNotExist) => true,
+        // Trying to stop a process that does not exist is not an error.
+        Ok(()) | Err(KillError::DoesNotExist) => true,
         Err(error) => {
             eprintln!(
                 "{red}Failed to send {signal} to{reset} {process}: {red}{error}{reset}",
@@ -342,12 +340,12 @@ mod tests {
 
         assert_eq!(
             strip_comment(String::from("# Just a comment")),
-            String::from(""),
+            String::new(),
         );
 
         assert_eq!(
             strip_comment(String::from("  \t# Just a comment")),
-            String::from(""),
+            String::new(),
         );
     }
 }

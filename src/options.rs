@@ -23,6 +23,7 @@ enum ColorMode {
 
 #[derive(Parser, Debug)]
 /// Reads a list of commands to gracefully terminate from STDIN.
+#[expect(clippy::struct_excessive_bools, reason = "CLI options have many flags")]
 pub struct CliOptions {
     /// Number of seconds to wait for processes to terminate. Use 0 to disable waiting and exit
     /// immediately with a success status code.
@@ -130,8 +131,8 @@ pub struct Colors {
 
 impl From<CliOptions> for Options {
     fn from(cli_options: CliOptions) -> Options {
-        let wait_time = if cli_options.wait_time > 0.0 {
-            Some(duration_from_secs_float(cli_options.wait_time))
+        let wait_time = if cli_options.wait_time > 0.0 && cli_options.wait_time.is_finite() {
+            Some(Duration::from_secs_f64(cli_options.wait_time))
         } else {
             None
         };
@@ -149,17 +150,12 @@ impl From<CliOptions> for Options {
             MatchMode::Basename
         };
 
-        let output_mode = match (cli_options.dry_run, cli_options.verbose, cli_options.quiet) {
-            // dry-run implies --verbose. Ignore the --quiet and --verbose flags!
-            (true, _, _) => OutputMode::Verbose,
-
-            // If not dry-run, then check the other flags.
-            (false, false, false) => OutputMode::Normal,
-            (false, true, false) => OutputMode::Verbose,
-            (false, false, true) => OutputMode::Quiet,
-
-            // Should never happen!
-            (false, true, true) => unreachable!("Should not happen due to overrides_with option"),
+        let output_mode = if cli_options.dry_run || cli_options.verbose {
+            OutputMode::Verbose
+        } else if cli_options.quiet {
+            OutputMode::Quiet
+        } else {
+            OutputMode::Normal
         };
 
         let use_color = match cli_options.color_mode {
@@ -242,11 +238,4 @@ impl Colors {
             Cow::Borrowed("")
         }
     }
-}
-
-fn duration_from_secs_float(float: f64) -> Duration {
-    let whole_seconds = float.floor();
-    let sec_frac = float - whole_seconds;
-    let nanos = (sec_frac * 1e9).round();
-    Duration::new(whole_seconds as u64, nanos as u32)
 }

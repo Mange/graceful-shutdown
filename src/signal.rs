@@ -11,15 +11,15 @@ impl Signal {
         NixSignal::iterator().map(Signal)
     }
 
-    pub fn name(&self) -> String {
+    pub fn name(self) -> String {
         self.0.to_string()
     }
 
-    pub fn basename(&self) -> String {
+    pub fn basename(self) -> String {
         self.name().trim_start_matches("SIG").to_uppercase()
     }
 
-    pub fn number(&self) -> i32 {
+    pub fn number(self) -> i32 {
         self.0 as i32
     }
 }
@@ -58,9 +58,7 @@ impl FromStr for Signal {
         for signal in Signal::iterator() {
             if signal.basename() == upper_sig
                 || signal.name() == upper_sig
-                || signal_number
-                    .map(|num| signal.number() == num)
-                    .unwrap_or(false)
+                || signal_number.is_some_and(|num| signal.number() == num)
             {
                 return Ok(signal);
             }

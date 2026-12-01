@@ -29,15 +29,11 @@ pub struct UserFilter {
 }
 
 fn is_dir(entry: &DirEntry) -> bool {
-    entry.file_type().map(|t| t.is_dir()).unwrap_or(false)
+    entry.file_type().is_ok_and(|t| t.is_dir())
 }
 
 fn has_numeric_name(entry: &DirEntry) -> bool {
-    entry
-        .file_name()
-        .as_bytes()
-        .iter()
-        .all(|b| b.is_ascii_digit())
+    entry.file_name().as_bytes().iter().all(u8::is_ascii_digit)
 }
 
 impl ProcessIterator {
@@ -106,7 +102,7 @@ impl Process {
             let basename = basename.to_string_lossy();
             basename
                 .parse()
-                .with_whatever_context(|e| format!("Failed to parse PID in {}: {}", basename, e))?
+                .with_whatever_context(|e| format!("Failed to parse PID in {basename}: {e}"))?
         };
 
         let exe = fs::read_link(path.join("exe")).with_whatever_context(|e| {
@@ -156,7 +152,7 @@ impl Process {
             Err(Errno::ESRCH) => Err(KillError::DoesNotExist),
 
             Err(errno) => Err(KillError::UnexpectedError {
-                message: format!("errno {}", errno),
+                message: format!("errno {errno}"),
             }),
         }
     }
@@ -182,7 +178,7 @@ fn uid_of_file(path: &Path) -> Result<uid_t, Whatever> {
 }
 
 fn stringify_cmdline(cmdline: &str) -> String {
-    cmdline.replace("\0", " ").trim_end().to_owned()
+    cmdline.replace('\0', " ").trim_end().to_owned()
 }
 
 #[cfg(test)]
