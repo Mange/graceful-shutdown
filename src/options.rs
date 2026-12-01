@@ -199,7 +199,7 @@ impl OutputMode {
 }
 
 impl Colors {
-    pub fn reset(&self) -> Cow<str> {
+    pub fn reset(&self) -> Cow<'static, str> {
         if self.enabled {
             Cow::Owned(format!(
                 "{}{}",
@@ -211,7 +211,7 @@ impl Colors {
         }
     }
 
-    pub fn red(&self) -> Cow<str> {
+    pub fn red(&self) -> Cow<'static, str> {
         if self.enabled {
             Cow::Owned(termion::color::Fg(termion::color::Red).to_string())
         } else {
@@ -219,7 +219,7 @@ impl Colors {
         }
     }
 
-    pub fn yellow(&self) -> Cow<str> {
+    pub fn yellow(&self) -> Cow<'static, str> {
         if self.enabled {
             Cow::Owned(termion::color::Fg(termion::color::Yellow).to_string())
         } else {
@@ -227,7 +227,7 @@ impl Colors {
         }
     }
 
-    pub fn green(&self) -> Cow<str> {
+    pub fn green(&self) -> Cow<'static, str> {
         if self.enabled {
             Cow::Owned(termion::color::Fg(termion::color::Green).to_string())
         } else {
@@ -235,7 +235,7 @@ impl Colors {
         }
     }
 
-    pub fn faded(&self) -> Cow<str> {
+    pub fn faded(&self) -> Cow<'static, str> {
         if self.enabled {
             Cow::Owned(termion::style::Faint.to_string())
         } else {
